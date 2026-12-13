@@ -1,0 +1,224 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoFlow · Редактор мира</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#11191e;color:#eef3f1;font:14px system-ui;overflow:hidden}header,footer,.row{display:flex;align-items:center;gap:8px}header{height:64px;border-bottom:1px solid #334249;padding:0 20px}b{font-size:21px;letter-spacing:-.7px}b i{color:#8fdbb1;font-style:normal}button{color:inherit;background:#253339;border:1px solid #37484e;border-radius:8px;padding:9px 13px;font:inherit;cursor:pointer}button:hover{background:#374a50}button.on{color:#132d25;background:#a0e8bf;border-color:transparent}.sp{flex:1}
+main{display:grid;grid-template-columns:224px auto;height:calc(100vh - 100px)}aside{padding:18px;overflow:auto;border-right:1px solid #304046}article{position:relative;overflow:hidden;background:radial-gradient(ellipse,#34474d,#17252b 72%)}canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+h3{font-size:11px;text-transform:uppercase;letter-spacing:1.6px;color:#99b2b7;margin:12px 0}
+#tools{display:grid;gap:5px}#tools button{text-align:left;border-color:transparent}#tools button:not(.on){background:transparent}#tools button:hover{border-color:#6e948b}
+em{display:inline-block;width:28px;font:18px monospace}hr{border:none;border-top:1px solid #304046;margin:20px 0}
+label{display:block;font-size:13px;margin:12px 0}output{float:right;color:#9be0ba}input{accent-color:#98e6b9}input[type=range]{width:100%;margin:12px 0 0}
+footer{padding:0 18px;font:12px monospace;height:36px;border-top:1px solid #304046;color:#b0c2c7}
+#views{position:absolute;top:15px;left:15px}#nav{position:absolute;bottom:15px;right:15px}#hint{position:absolute;bottom:15px;left:16px;color:#cedbda;pointer-events:none;font-size:12px}#live{color:#99e3bf}#notice{position:absolute;top:20px;right:15px;background:#1e3338;padding:8px 14px;border-radius:6px;display:none}
+@media(max-width:850px){main{grid-template-columns:166px auto}aside{padding:8px}header{padding:5px;gap:3px}button{padding:8px;font-size:12px}#hint,header span{display:none}}
+</style>
+<header><b>Geo<i>Flow</i></b><span style="color:#8fa4a8;margin-left:20px">/ &nbsp; Архипелаг</span><div class="sp"></div>
+<button id="undo">↶ Отменить</button><button id="generate">Новый мир</button><button id="load">Открыть</button><input id="file" type="file" accept=".json" hidden><button id="save">Сохранить</button><button id="obj" class="on">Экспорт OBJ</button></header>
+<main><aside><h3>Инструменты</h3><div id="tools"></div><hr>
+<h3>Параметры</h3><div id="controls"></div><hr>
+<h3>Слои</h3>
+<label><input id="grid" type="checkbox"> Сетка</label>
+<label><input id="show" type="checkbox" checked> Постройки и дороги</label>
+<label><input id="stream" type="checkbox" checked> GeoStream</label>
+</aside>
+<article><canvas id="canvas"></canvas><div id="views" class="row"><button id="flat">2D</button><button id="iso" class="on">3D</button></div>
+<div id="nav" class="row"><button id="left">↶</button><button id="right">↷</button><button id="minus">−</button><button id="home">В центр</button><button id="plus">+</button></div>
+<div id="hint">ПКМ — вращение · Shift + мышь — сдвиг · Колесо — масштаб</div><div id="notice"></div></article></main>
+<footer><span id="coords">64 × 64</span><div class="sp"></div><span id="live">Автономно</span></footer>
+<script>
+const $=id=>document.getElementById(id), canvas=$('canvas'), ctx=canvas.getContext('2d'), N=64;
+const tools=['Обзор','Поднять','Опустить','Сгладить','Выровнять','Здание','Дорога','Ластик'];
+let world,tool=0,angle=-.63,tilt=.64,flat=false,zoom=1,dx=0,dy=0,W,H,S,drag=null,hover,historyList=[],faces=[],pending=false;
+const agents=new Map();
+const clamp=(x,a,b)=>Math.max(a,Math.min(x,b));
+function toast(msg){$('notice').textContent=msg;$('notice').style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('notice').style.display='none',2600)}
+function redraw(){if(!pending){pending=true;requestAnimationFrame(draw)}}
+function checkpoint(){historyList.push(JSON.stringify(world));if(historyList.length>30)historyList.shift()}
+function generate(seed){
+ const heights=[],objects={};
+ for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+  const u=x-32,v=y-32;
+  let z=8.5-.32*Math.hypot(u,v)+1.85*Math.sin(x*.19+seed)*Math.sin(y*.17)+.7*Math.cos(y*.44+x*.17)+.24*Math.sin(x*.9+y*.7);
+  z+=6*Math.exp(-((u+10)**2+(v+9)**2)/70);
+  z-=4*Math.exp(-((v-9-3*Math.sin(u*.2))**2)/10);
+  heights.push(clamp(z,-5,18));
+ }
+ world={heights,objects,sea:0};
+ for(let x=24;x<43;x++){
+  const i=31*N+x;
+  objects[i]={type:'road',h:0};
+  if(x%2===0)for(let k of [-2,2])objects[i+k*N]={type:'box',h:1+(x*7+k)%4};
+ }
+ sync();redraw()
+}
+const params={radius:3,height:3};
+for(const [id,title,min,max] of [['radius','Радиус кисти',1,9],['height','Высота здания',1,12],['sea','Уровень воды',-5,12]]){
+ $('controls').insertAdjacentHTML('beforeend','<label>'+title+'<output id="'+id+'Val"></output><input type="range" id="'+id+'" min="'+min+'" max="'+max+'"></label>');
+ $(id).onpointerdown=()=>{if(id==='sea')checkpoint()};
+ $(id).oninput=()=>{(id==='sea'?world:params)[id]=Number($(id).value);sync();redraw()}
+}
+function sync(){for(let k of ['radius','height','sea'])$(k).value=$(k+'Val').value=k==='sea'?world.sea:params[k]}
+tools.forEach((v,i)=>{
+ const b=document.createElement('button');b.innerHTML='<em>'+['✥','↗','↘','≈','═','▣','╱','◇'][i]+'</em>'+v;
+ b.onclick=()=>{tool=i;for(let el of $('tools').children)el.classList.toggle('on',el===b)};
+ $('tools').append(b);if(!i)b.click()
+});
+function project(x,y,z){
+ x-=32;y-=32;
+ const a=flat?0:angle,t=flat?Math.PI/2:tilt;
+ const u=x*Math.cos(a)-y*Math.sin(a),v=x*Math.sin(a)+y*Math.cos(a);
+ return [W/2+dx+S*u,H/2+dy+S*(v*Math.sin(t)-(z-3)*Math.cos(t)),v]
+}
+function square(x,y,z,pad=0){
+ return [[x+pad,y+pad],[x+1-pad,y+pad],[x+1-pad,y+1-pad],[x+pad,y+1-pad]].map(([u,v])=>project(u,v,z))
+}
+function poly(p,color,line){
+ ctx.beginPath();for(const q of p)ctx.lineTo(q[0],q[1]);ctx.closePath();
+ ctx.fillStyle=color;ctx.fill();ctx.strokeStyle=line||color;ctx.lineWidth=line?1:.7;ctx.stroke()
+}
+function draw(){
+ pending=false;
+ W=canvas.clientWidth;H=canvas.clientHeight;
+ const d=Math.min(devicePixelRatio,2);
+ if(canvas.width!==Math.round(W*d)||canvas.height!==Math.round(H*d)){canvas.width=Math.round(W*d);canvas.height=Math.round(H*d)}
+ ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,W,H);
+ S=zoom*Math.min(W/(flat?70:96),H/(flat?70:82));
+ const {heights:h,objects,sea}=world;
+ const order=h.map((z,i)=>[i,project(i%N,i>>6,0)[2]]).sort((a,b)=>a[1]-b[1]);
+ faces=[];
+ for(const [i] of order){
+  const x=i%N,y=i>>6,z=h[i],top=Math.max(z,sea),p=square(x,y,top);
+  const wet=z<=sea;
+  const color=wet?'hsl(193 49% '+clamp(47-(sea-z)*4,21,49)+'%)':z-sea<.65?'#daca96':z>10?'#d4d8c9':'hsl('+(103-z*2)+' 26% '+(43+z*2+Math.sin(x+y)*1.3)+'%)';
+  if(!flat)for(let k=0;k<4;k++){
+   let j=[y?i-N:-1,x<N-1?i+1:-1,y<N-1?i+N:-1,x?i-1:-1][k];
+   const low=j<0?-6:Math.max(h[j],sea);
+   if(low>=top)continue;
+   const q=square(x,y,low),l=(k+1)%4;
+   poly([p[k],p[l],q[l],q[k]],wet?'#194456':k%2?'#586b51':'#647954')
+  }
+  const ob=$('show').checked&&objects[i];
+  poly(p,ob?.type==='road'?'#777e7a':color,$('grid').checked?'#18303444':null);
+  faces.push({i,p});
+  if(ob?.type==='box'){
+   const roof=square(x,y,top+ob.h,.065),base=square(x,y,top,.065);
+   if(!flat)for(let k=0;k<4;k++){
+    const l=(k+1)%4;
+    if(base[k][2]+base[l][2]>=p[0][2]+p[2][2])poly([base[k],base[l],roof[l],roof[k]],k%2?'#ad7654':'#e5bf88')
+   }
+   poly(roof,'#fff0c8','#997653');faces.push({i,p:roof})
+  }
+ }
+ if(hover!=null&&tool)poly(square(hover%N,hover>>6,Math.max(h[hover],sea)+.05),'#ffffff50','#fff');
+ if($('stream').checked)for(const p of agents.values()){
+  const x=(p.lon-82.90)*1600,y=(55.05-p.lat)*1600;
+  if(x<0||x>=64||y<0||y>=64)continue;
+  const [u,v]=project(x,y,Math.max(h[Math.floor(y)*64+Math.floor(x)],sea)+.6);
+  ctx.beginPath();ctx.arc(u,v,4,0,Math.PI*2);ctx.fillStyle='#ff6146';ctx.fill();ctx.strokeStyle='white';ctx.lineWidth=1.5;ctx.stroke()
+ }
+}
+function pick(e){
+ const x=e.offsetX,y=e.offsetY;
+ for(let a=faces.length-1;a>=0;a--){
+  const {p,i}=faces[a];
+  if(p.every(([u,v],k)=>{const [r,s]=p[(k+1)%4];return (r-u)*(y-v)-(s-v)*(x-u)>=0}))return i
+ }
+}
+function edit(i){
+ if(i==null||drag.last===i)return;
+ drag.last=i;
+ const h=world.heights,r=params.radius,old=h.slice();
+ if(tool>=5){
+  if(tool===7)delete world.objects[i];
+  else world.objects[i]={type:tool===5?'box':'road',h:tool===5?params.height:0};
+ }else for(let j=0;j<h.length;j++){
+  const x=j%64,y=j>>6,dist=Math.hypot(x-i%64,y-(i>>6));
+  if(dist>=r)continue;
+  const avg=(old[x?j-1:j]+old[x<63?j+1:j]+old[y?j-64:j]+old[y<63?j+64:j])/4;
+  const target=[0,h[j]+1,h[j]-1,avg,drag.level][tool];
+  h[j]=clamp(h[j]+(target-h[j])*(1-dist/r),-5,22)
+ }
+ redraw()
+}
+canvas.oncontextmenu=e=>e.preventDefault();
+canvas.onpointerdown=e=>{
+ const i=pick(e);
+ canvas.setPointerCapture(e.pointerId);
+ drag={x:e.clientX,y:e.clientY,mode:e.shiftKey||e.button===1?'pan':e.button===2||!tool?(flat?'pan':'orbit'):'edit',level:world.heights[i]??0};
+ if(drag.mode==='edit'){checkpoint();edit(i)}
+};
+canvas.onpointermove=e=>{
+ const i=pick(e);hover=i;
+ $('coords').textContent=i==null?'64 × 64':'X '+i%64+'    Y '+(i>>6)+'    Z '+world.heights[i].toFixed(2);
+ if(drag){
+  const u=e.clientX-drag.x,v=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
+  if(drag.mode==='pan'){dx+=u;dy+=v}
+  if(drag.mode==='orbit'){angle+=u*.009;tilt=clamp(tilt+v*.006,.25,1.43)}
+  if(drag.mode==='edit')edit(i)
+ }
+ redraw()
+};
+canvas.onlostpointercapture=()=>drag=null;
+canvas.onwheel=e=>{e.preventDefault();zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.35,6);redraw()};
+function view(v){flat=v;$('flat').classList.toggle('on',v);$('iso').classList.toggle('on',!v);redraw()}
+$('flat').onclick=()=>view(true);$('iso').onclick=()=>view(false);
+$('home').onclick=()=>{dx=dy=0;zoom=1;angle=-.63;tilt=.64;redraw()};
+$('plus').onclick=()=>{zoom=Math.min(6,zoom*1.25);redraw()};
+$('minus').onclick=()=>{zoom=Math.max(.35,zoom/1.25);redraw()};
+$('left').onclick=()=>{angle-=Math.PI/4;view(false)};
+$('right').onclick=()=>{angle+=Math.PI/4;view(false)};
+$('generate').onclick=()=>{checkpoint();generate(Math.random()*100)};
+$('undo').onclick=()=>{if(historyList.length){world=JSON.parse(historyList.pop());sync();redraw()}};
+window.onkeydown=e=>{if(e.ctrlKey&&e.key.toLowerCase()==='z')$('undo').click()};
+for(const k of ['show','grid','stream'])$(k).onchange=redraw;
+function download(name,data){
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+}
+$('save').onclick=()=>download('world.json',JSON.stringify(world));
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ try{
+  const f=e.target.files[0];if(!f||f.size>2000000)throw Error();
+  const w=JSON.parse(await f.text());
+  if(!Array.isArray(w.heights)||w.heights.length!==4096||!w.heights.every(v=>Number.isFinite(v)&&v>=-5&&v<=22)||!Number.isInteger(w.sea)||w.sea< -5||w.sea>12||!w.objects||typeof w.objects!=='object'||Array.isArray(w.objects))throw Error();
+  for(let [k,o] of Object.entries(w.objects))if(!/^(0|[1-9]\d*)$/.test(k)||+k>=4096||!['box','road'].includes(o.type)||!Number.isFinite(o.h)||o.h<0||o.h>12)throw Error();
+  checkpoint();world=w;sync();redraw()
+ }catch{toast('Проверь формат файла GeoFlow')}finally{e.target.value=''}
+};
+$('obj').onclick=()=>{
+ let out=[],n=1;
+ function block(x,y,z,top,pad){
+  for(const a of [z,top])for(const [u,v] of [[pad,pad],[1-pad,pad],[1-pad,1-pad],[pad,1-pad]])out.push('v '+(x+u)+' '+(y+v)+' '+a.toFixed(4));
+  for(const face of [[3,2,1,0],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]])out.push('f '+face.map(v=>v+n).join(' '));
+  n+=8
+ }
+ for(const layer of ['terrain','water','box','road']){
+  out.push('g '+layer);
+  world.heights.forEach((v,i)=>{
+   const x=i%64,y=i>>6,o=world.objects[i],z=Math.max(v,world.sea);
+   if(layer==='terrain')block(x,y,-6,v,0);
+   if(layer==='water'&&v<world.sea)block(x,y,v,world.sea,0);
+   if(o?.type===layer)block(x,y,z,z+(o.h||.04),o.h?.065:0)
+  })
+ }
+ download('world.obj',out.join('\n'))
+};
+async function connect(){
+ if(location.protocol==='file:')return;
+ try{
+  const r=await fetch('/v1/points?bbox=82.90,55.01,82.94,55.05');
+  const data=await r.json();agents.clear();
+  for(const p of data.points)agents.set(p.id,p);
+  const feed=new EventSource('/v1/stream?after='+data.seq);
+  function refresh(){$('live').textContent='● GeoStream · '+agents.size;redraw()}
+  feed.onopen=refresh;
+  feed.onmessage=e=>{
+   const p=JSON.parse(e.data),old=agents.get(p.id);
+   if(old&&old.time_ms>p.time_ms)return;
+   if(p.lon<82.90||p.lon>=82.94||p.lat<=55.01||p.lat>55.05)agents.delete(p.id);else agents.set(p.id,p);
+   refresh()
+  };
+  feed.onerror=()=>{feed.close();$('live').textContent='Переподключение…';setTimeout(connect,2500)}
+ }catch{$('live').textContent='Автономно';setTimeout(connect,5000)}
+}
+window.onresize=redraw;generate(3);connect();
+</script></html>
