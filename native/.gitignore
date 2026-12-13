@@ -1,0 +1,7 @@
+build/
+node_modules/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.obj
